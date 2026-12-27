@@ -375,15 +375,11 @@ fn compare_values(
 }
 
 /// Checks whether a container's direct children are identical to a prior snapshot.
-fn children_unchanged(
-  before: &[JsoncCstNode],
-  after_len: usize,
-) -> bool {
+fn children_unchanged(before: &[JsoncCstNode], after_len: usize) -> bool {
   after_len == before.len()
-    && before
-      .iter()
-      .enumerate()
-      .all(|(idx, child)| child.parent().is_some() && child.child_index() == idx)
+    && before.iter().enumerate().all(|(idx, child)| {
+      child.parent().is_some() && child.child_index() == idx
+    })
 }
 
 /// Turns an order over positions into the rank of each node, looked up by where it sits among its

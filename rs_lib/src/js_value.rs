@@ -679,8 +679,7 @@ fn parse_number_to_f64(raw: &str) -> Option<f64> {
 }
 
 fn parse_hex_to_f64(hex_digits: &str, negative: bool) -> Option<f64> {
-  if hex_digits.is_empty()
-    || !hex_digits.bytes().all(|b| b.is_ascii_hexdigit())
+  if hex_digits.is_empty() || !hex_digits.bytes().all(|b| b.is_ascii_hexdigit())
   {
     return None;
   }
@@ -868,8 +867,8 @@ mod tests {
   #[test]
   fn rejects_invalid_number_strings() {
     for invalid in [
-      "", ".", "+.", "-.", ".e1", "00", "01", "-01", "+-1", "--1", "1e",
-      "1e+", "0x", "0x+1", "0x1g", "inf", "nan", "1a",
+      "", ".", "+.", "-.", ".e1", "00", "01", "-01", "+-1", "--1", "1e", "1e+",
+      "0x", "0x+1", "0x1g", "inf", "nan", "1a",
     ] {
       assert_eq!(parse_number_to_f64(invalid), None, "input={invalid:?}");
     }
