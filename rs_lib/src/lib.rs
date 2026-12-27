@@ -1,17 +1,20 @@
+mod js_value;
+
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use js_sys::JsString;
+use js_value::cst_node_to_js;
+use js_value::js_value_to_cst_input;
+use js_value::json_value_to_js;
 use jsonc_parser::ParseOptions;
 use jsonc_parser::cst;
 use jsonc_parser::cst::CstContainerNode;
-use jsonc_parser::cst::CstInputValue;
 use jsonc_parser::cst::CstLeafNode;
 use jsonc_parser::cst::CstNode as JsoncCstNode;
-use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
-fn throw_error(msg: &str) -> JsValue {
+pub(crate) fn throw_error(msg: &str) -> JsValue {
   js_sys::Error::new(msg).into()
 }
 
@@ -61,11 +64,7 @@ export interface ParseOptions {
   allowUnaryPlusNumbers?: boolean;
   /** Allow a leading or trailing decimal point on numbers (e.g., .5 or 5.). */
   allowBareDecimalPointNumbers?: boolean;
-  /**
-   * Allow the numbers Infinity, -Infinity and NaN.
-   *
-   * Only `parse` accepts them. `parseToValue` cannot represent them and throws.
-   */
+  /** Allow the numbers Infinity, -Infinity and NaN. */
   allowNonFiniteNumbers?: boolean;
   /** Allow JSON5 string escapes (e.g., \x41, \v and line continuations). */
   allowExtendedStringEscapes?: boolean;
@@ -126,11 +125,11 @@ pub fn parse(
   Ok(RootNode { inner: root })
 }
 
-/// Parses a JSONC (JSON with Comments) string directly to a JavaScript object.
+/// Parses a JSONC (JSON with Comments) string directly to a JavaScript value.
 /// @param text - The JSONC text to parse
 /// @param options - Optional parsing options
-/// @returns The plain JavaScript value (object, array, string, number, boolean, or null)
-/// @throws If the text cannot be parsed or converted
+/// @returns The plain JavaScript value (object, array, string, number, boolean, or null), or undefined if the document is empty
+/// @throws If the text cannot be parsed
 #[wasm_bindgen(js_name = parseToValue)]
 pub fn parse_to_value(
   text: &str,
@@ -141,16 +140,13 @@ pub fn parse_to_value(
     None => ParseOptions::default(),
   };
 
-  // Use the more efficient parse_to_serde_value API from jsonc_parser
-  // This skips building the full CST and directly produces a serde_json::Value
-  let serde_value: Option<serde_json::Value> = jsonc_parser::parse_to_serde_value(text, &parse_options)
+  let value = jsonc_parser::parse_to_value(text, &parse_options)
     .map_err(|e| throw_error(&format!("Parse error: {}", e)))?;
 
-  // Convert serde_json::Value to JsValue using serde-wasm-bindgen with custom serializer
-  // Use serialize_maps_as_objects to get plain JS objects instead of Maps
-  let serializer = serde_wasm_bindgen::Serializer::json_compatible();
-  serde_value.serialize(&serializer)
-    .map_err(|e| throw_error(&format!("Failed to convert value: {}", e)))
+  Ok(match value {
+    Some(v) => json_value_to_js(v),
+    None => JsValue::UNDEFINED,
+  })
 }
 
 fn parse_options_from_js(obj: &JsValue) -> ParseOptions {
@@ -231,16 +227,6 @@ fn parse_options_from_js(obj: &JsValue) -> ParseOptions {
     allow_non_finite_numbers,
     allow_extended_string_escapes,
   }
-}
-
-fn js_value_to_cst_input(value: &JsValue) -> Result<CstInputValue, JsValue> {
-  // Convert JsValue to serde_json::Value using serde-wasm-bindgen
-  let serde_value: serde_json::Value =
-    serde_wasm_bindgen::from_value(value.clone())
-      .map_err(|e| throw_error(&format!("Failed to convert value: {}", e)))?;
-
-  // Convert serde_json::Value to CstInputValue
-  Ok(convert_serde_to_cst_input(serde_value))
 }
 
 /// Reads a sort option off the options object, if one was given at all.
@@ -366,35 +352,6 @@ fn ranks_by_child_index(
     .enumerate()
     .map(|(rank, &position)| (child_indexes[position], rank))
     .collect()
-}
-
-fn convert_serde_to_cst_input(value: serde_json::Value) -> CstInputValue {
-  match value {
-    serde_json::Value::Null => CstInputValue::Null,
-    serde_json::Value::Bool(b) => CstInputValue::from(b),
-    serde_json::Value::Number(n) => {
-      if let Some(i) = n.as_i64() {
-        CstInputValue::from(i)
-      } else if let Some(f) = n.as_f64() {
-        CstInputValue::from(f)
-      } else {
-        CstInputValue::Null
-      }
-    }
-    serde_json::Value::String(s) => CstInputValue::from(s),
-    serde_json::Value::Array(arr) => {
-      let converted: Vec<CstInputValue> =
-        arr.into_iter().map(convert_serde_to_cst_input).collect();
-      CstInputValue::from(converted)
-    }
-    serde_json::Value::Object(obj) => {
-      let converted: Vec<(String, CstInputValue)> = obj
-        .into_iter()
-        .map(|(k, v)| (k, convert_serde_to_cst_input(v)))
-        .collect();
-      CstInputValue::from(converted)
-    }
-  }
 }
 
 thread_local! {
@@ -674,8 +631,7 @@ impl RootNode {
   /// Converts the CST to a plain JavaScript value, similar to JSON.parse.
   /// This recursively converts the root value to its JavaScript equivalent.
   /// Comments and formatting information are discarded.
-  /// @returns The plain JavaScript value (object, array, string, number, boolean, or null)
-  /// @throws If the document contains invalid values that cannot be converted
+  /// @returns The plain JavaScript value (object, array, string, number, boolean, or null), or undefined if the document is empty or cannot be converted
   #[wasm_bindgen(js_name = toValue)]
   pub fn to_value(&self) -> JsValue {
     if let Some(value_node) = self.value() {
@@ -1211,20 +1167,11 @@ impl Node {
   /// Converts this CST node to a plain JavaScript value.
   /// This recursively converts objects, arrays, and primitives to their JavaScript equivalents.
   /// Comments and formatting information are discarded.
-  /// @returns The plain JavaScript value (object, array, string, number, boolean, or null)
-  /// @throws If the node contains invalid values that cannot be converted
+  /// @returns The plain JavaScript value (object, array, string, number, boolean, or null), or undefined if this node cannot be converted
   #[wasm_bindgen(js_name = toValue)]
   pub fn to_value(&self) -> JsValue {
-    match self.inner.to_serde_value() {
-      Some(value) => {
-        let serializer = serde_wasm_bindgen::Serializer::json_compatible();
-        value.serialize(&serializer).unwrap_or(JsValue::UNDEFINED)
-      }
-      None => {
-        JsValue::UNDEFINED
-      }
-    }
-  } 
+    cst_node_to_js(&self.inner)
+  }
 }
 
 /// Represents a JSON object node in the CST.

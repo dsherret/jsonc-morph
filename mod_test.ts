@@ -2523,3 +2523,235 @@ Deno.test("JsonObject - options passed where the comparator goes is a clear erro
     "Expected a comparator function",
   );
 });
+
+Deno.test("parseToValue and toValue - return Infinity, -Infinity, and NaN as numbers", () => {
+  const text = "[Infinity, +Infinity, -Infinity, NaN, +NaN, -NaN]";
+  for (const result of [parseToValue(text), parse(text).toValue()]) {
+    const arr = result as number[];
+    assertEquals(arr.length, 6);
+    assertEquals(arr[0], Infinity);
+    assertEquals(arr[1], Infinity);
+    assertEquals(arr[2], -Infinity);
+    assertEquals(Number.isNaN(arr[3]), true);
+    assertEquals(Number.isNaN(arr[4]), true);
+    assertEquals(Number.isNaN(arr[5]), true);
+  }
+});
+
+Deno.test("parseToValue and toValue - handle integers beyond Number.MAX_SAFE_INTEGER and large hex", () => {
+  const text = `{
+    "two53": 9007199254740992,
+    "negTwo53": -9007199254740992,
+    "hexTwo53": 0x20000000000000,
+    "hexOverU64": 0x10000000000000000,
+    "negHexZero": -0x0,
+    "overflow": 1e400,
+    "negOverflow": -1e400
+  }`;
+  for (const result of [parseToValue(text), parse(text).toValue()]) {
+    const obj = result as Record<string, number>;
+    assertEquals(obj.two53, 9007199254740992);
+    assertEquals(obj.negTwo53, -9007199254740992);
+    assertEquals(obj.hexTwo53, 9007199254740992);
+    assertEquals(obj.hexOverU64, 18446744073709551616);
+    assertEquals(Object.is(obj.negHexZero, -0), true);
+    assertEquals(obj.overflow, Infinity);
+    assertEquals(obj.negOverflow, -Infinity);
+  }
+});
+
+Deno.test("parseToValue and toValue - __proto__ stays an own property", () => {
+  const text = '{"__proto__": {"first": 1}, "__proto__": {"polluted": 2}}';
+  for (const result of [parseToValue(text), parse(text).toValue()]) {
+    const obj = result as Record<string, unknown>;
+    assertEquals(Object.hasOwn(obj, "__proto__"), true);
+    assertEquals(obj.polluted, undefined);
+    assertEquals(Object.getPrototypeOf(obj), Object.prototype);
+    assertEquals(Object.getOwnPropertyDescriptor(obj, "__proto__")?.value, {
+      polluted: 2,
+    });
+  }
+});
+
+Deno.test("parseToValue and toValue - empty and comment-only documents return undefined", () => {
+  assertEquals(parseToValue(""), undefined);
+  assertEquals(parseToValue("   // only a comment\n"), undefined);
+  assertEquals(parseToValueStrict(""), undefined);
+  assertEquals(parse("").toValue(), undefined);
+  assertEquals(parse("   // only a comment\n").toValue(), undefined);
+  assertEquals(parseToValue("null"), null);
+  assertEquals(parse("null").toValue(), null);
+
+  const root = parse("/* c */ 1");
+  const comment = root.children().find((c) => c.isComment())!;
+  assertEquals(comment.toValue(), undefined);
+
+  const propRoot = parse('{"a": 42}');
+  const propNode = propRoot.asObjectOrThrow().getOrThrow("a").valueOrThrow()
+    .parentOrThrow();
+  assertEquals(propNode.toValue(), 42);
+
+  const malformedArr = parse("[1]");
+  malformedArr.asArrayOrThrow().elements()[0].asNumberLitOrThrow().setRawValue(
+    "not-a-number",
+  );
+  assertEquals(malformedArr.toValue(), undefined);
+
+  const malformedObj = parse('{"bad": 1, "ok": 2}');
+  malformedObj.asObjectOrThrow().getOrThrow("bad").valueOrThrow()
+    .asNumberLitOrThrow().setRawValue("not-a-number");
+  assertEquals(malformedObj.toValue(), { ok: 2 });
+});
+
+Deno.test("setValue - rejects circular objects without corrupting WASM", () => {
+  const root = parse("{}");
+  const obj = root.asObjectOrThrow();
+
+  // deno-lint-ignore no-explicit-any
+  const cyclicObj: any = { a: 1 };
+  cyclicObj.self = cyclicObj;
+  assertThrows(() => obj.append("bad", cyclicObj), Error, "circular");
+
+  // deno-lint-ignore no-explicit-any
+  const cyclicArr: any[] = [1];
+  cyclicArr.push(cyclicArr);
+  assertThrows(() => obj.append("badArr", cyclicArr), Error, "circular");
+
+  // shared non-circular references succeed
+  const shared = { x: 1 };
+  obj.append("pair", [shared, shared]);
+  assertEquals(parseToValue(root.toString()), { pair: [{ x: 1 }, { x: 1 }] });
+});
+
+Deno.test("setValue - preserves non-finite numbers, -0, BigInt, and undefined semantics", () => {
+  const root = parse("{}");
+  const obj = root.asObjectOrThrow();
+
+  obj.append("inf", Infinity);
+  obj.append("negInf", -Infinity);
+  obj.append("nan", NaN);
+  obj.append("negZero", -0);
+  // deno-lint-ignore no-explicit-any
+  obj.append("big", 10000000000000000001n as any);
+  // deno-lint-ignore no-explicit-any
+  obj.append("negBig", -10000000000000000001n as any);
+  // deno-lint-ignore no-explicit-any
+  obj.append("obj", { a: undefined, b: 1, [Symbol("k")]: 2 } as any);
+  // deno-lint-ignore no-explicit-any
+  obj.append("arr", [1, undefined, 2] as any);
+  // deno-lint-ignore no-sparse-arrays
+  obj.append("sparse", [1, , 3] as unknown as number[]);
+
+  const nullProto = Object.create(null);
+  nullProto.k = "v";
+  nullProto["__proto__"] = { kept: true };
+  obj.append("nullProto", nullProto);
+
+  const inherited = Object.assign(Object.create({ inheritedKey: 99 }), {
+    ownKey: 1,
+  });
+  Object.defineProperty(inherited, "hidden", { value: 2, enumerable: false });
+  obj.append("filtered", inherited);
+
+  assertEquals(obj.getOrThrow("inf").valueOrThrow().numberValue(), "Infinity");
+  assertEquals(
+    obj.getOrThrow("negInf").valueOrThrow().numberValue(),
+    "-Infinity",
+  );
+  assertEquals(obj.getOrThrow("nan").valueOrThrow().numberValue(), "NaN");
+  assertEquals(obj.getOrThrow("negZero").valueOrThrow().numberValue(), "-0");
+  assertEquals(
+    obj.getOrThrow("big").valueOrThrow().numberValue(),
+    "10000000000000000001",
+  );
+  assertEquals(
+    obj.getOrThrow("negBig").valueOrThrow().numberValue(),
+    "-10000000000000000001",
+  );
+  assertEquals(obj.getOrThrow("obj").valueOrThrow().toValue(), { b: 1 });
+  assertEquals(obj.getOrThrow("arr").valueOrThrow().toValue(), [1, null, 2]);
+  assertEquals(obj.getOrThrow("sparse").valueOrThrow().toValue(), [1, null, 3]);
+  assertEquals(
+    Object.getOwnPropertyDescriptor(
+      obj.getOrThrow("nullProto").valueOrThrow().toValue(),
+      "__proto__",
+    )?.value,
+    { kept: true },
+  );
+  assertEquals(obj.getOrThrow("filtered").valueOrThrow().toValue(), {
+    ownKey: 1,
+  });
+
+  const unsupported: unknown[] = [
+    undefined,
+    new Date(0),
+    new Map([["a", 1]]),
+    new Set([1]),
+    new WeakMap(),
+    new WeakSet(),
+    Promise.resolve(1),
+    new Error("e"),
+    new ArrayBuffer(4),
+    new Uint8Array([1, 2]),
+    /abc/,
+    () => {},
+    Symbol("x"),
+    new String("abc"),
+    new Number(42),
+    new Boolean(true),
+    Object(123n),
+    Object(Symbol("x")),
+  ];
+  for (const bad of unsupported) {
+    // deno-lint-ignore no-explicit-any
+    assertThrows(() => obj.append("bad", bad as any));
+  }
+
+  // revoked Proxy, hostile Proxy array length, and large sparse arrays fail cleanly
+  const revocable = Proxy.revocable({}, {});
+  revocable.revoke();
+  // deno-lint-ignore no-explicit-any
+  assertThrows(() => obj.append("revoked", revocable.proxy as any));
+
+  const badLengthProxy = new Proxy([], {
+    get(target, prop) {
+      if (prop === "length") return -1;
+      return Reflect.get(target, prop);
+    },
+  });
+  // deno-lint-ignore no-explicit-any
+  assertThrows(() => obj.append("negLen", badLengthProxy as any));
+
+  const throwingLengthProxy = new Proxy([], {
+    get(_target, prop) {
+      if (prop === "length") throw new Error("length boom");
+      return undefined;
+    },
+  });
+  assertThrows(
+    // deno-lint-ignore no-explicit-any
+    () => obj.append("throwLen", throwingLengthProxy as any),
+    Error,
+    "length boom",
+  );
+
+  // large sparse array with an invalid first element fails without pre-allocating
+  // deno-lint-ignore no-explicit-any
+  const hugeSparse: any[] = new Array(200_000_000);
+  hugeSparse[0] = Symbol("stop");
+  assertThrows(() => obj.append("huge", hugeSparse));
+
+  // throwing getter propagates cleanly without corrupting the module
+  const badGetter = {
+    get boom() {
+      throw new Error("getter exploded");
+    },
+  };
+  assertThrows(
+    // deno-lint-ignore no-explicit-any
+    () => obj.append("getter", badGetter as any),
+    Error,
+    "getter exploded",
+  );
+  assertEquals(parseToValue("42"), 42);
+});
