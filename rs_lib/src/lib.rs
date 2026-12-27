@@ -1,5 +1,6 @@
 mod js_value;
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -37,6 +38,9 @@ extern "C" {
 
   #[wasm_bindgen(typescript_type = "SortOptions<Node>")]
   pub type ElementSortOptions;
+
+  #[wasm_bindgen(js_namespace = Math, js_name = sign, catch)]
+  fn js_math_sign(value: &JsValue) -> Result<f64, JsValue>;
 }
 
 #[wasm_bindgen(typescript_custom_section)]
@@ -253,9 +257,9 @@ fn pinned_comment_count(
   rule: &JsValue,
   element: &JsValue,
   comments: &[cst::CstComment],
-) -> usize {
+) -> Result<usize, JsValue> {
   let Some(rule) = rule.dyn_ref::<js_sys::Function>() else {
-    return 0;
+    return Ok(0);
   };
   let js_comments = comments
     .iter()
@@ -265,13 +269,37 @@ fn pinned_comment_count(
       })
     })
     .collect::<js_sys::Array>();
-  rule
-    .call2(&JsValue::NULL, element, &js_comments)
-    .ok()
-    .and_then(|count| count.as_f64())
+  let result = rule.call2(&JsValue::NULL, element, &js_comments)?;
+  let count = result
+    .as_f64()
     .filter(|count| *count > 0.0)
     .map(|count| count as usize)
-    .unwrap_or(0)
+    .unwrap_or(0);
+  Ok(count)
+}
+
+/// Computes the sorted position order for members, sorting each blank-line group
+/// independently when `starts_group` is provided so comparators never cross group boundaries.
+fn sort_positions(
+  compare: &js_sys::Function,
+  values: &[JsValue],
+  starts_group: Option<&[bool]>,
+) -> Result<Vec<usize>, JsValue> {
+  let Some(starts_group) = starts_group else {
+    return comparator_order(compare, values);
+  };
+  let mut order = Vec::with_capacity(values.len());
+  let mut start = 0;
+  while start < values.len() {
+    let mut end = start + 1;
+    while end < values.len() && !starts_group[end] {
+      end += 1;
+    }
+    let group_order = comparator_order(compare, &values[start..end])?;
+    order.extend(group_order.into_iter().map(|pos| start + pos));
+    start = end;
+  }
+  Ok(order)
 }
 
 /// Works out the order a JavaScript comparator puts some nodes in.
@@ -334,11 +362,28 @@ fn compare_values(
   right: usize,
 ) -> Result<Ordering, JsValue> {
   let result = compare.call2(&JsValue::NULL, &values[left], &values[right])?;
-  // anything that isn't a number is read as one, so `true` is 1 and `undefined` is NaN
-  let answer = js_sys::Number::from(result).value_of();
+  let answer = if let Some(n) = result.as_f64() {
+    n
+  } else {
+    // Math.sign applies ECMAScript ToNumber directly, rejecting BigInt and Symbol
+    // while coercing booleans, strings, objects, and undefined like Array.prototype.sort
+    js_math_sign(&result)?
+  };
   // a comparator with no opinion, or none that survived being turned into a number, leaves the
   // two where they were
   Ok(answer.partial_cmp(&0.0).unwrap_or(Ordering::Equal))
+}
+
+/// Checks whether a container's direct children are identical to a prior snapshot.
+fn children_unchanged(
+  before: &[JsoncCstNode],
+  after_len: usize,
+) -> bool {
+  after_len == before.len()
+    && before
+      .iter()
+      .enumerate()
+      .all(|(idx, child)| child.parent().is_some() && child.child_index() == idx)
 }
 
 /// Turns an order over positions into the rank of each node, looked up by where it sits among its
@@ -1360,21 +1405,35 @@ impl JsonObject {
     Ok(ObjectProp { inner: prop })
   }
 
-  fn sort<'a>(&'a self, options: &'a JsValue) -> cst::PropertySort<'a> {
+  fn sort<'a>(
+    &'a self,
+    options: &'a JsValue,
+    within_groups: bool,
+    callback_error: &'a RefCell<Option<JsValue>>,
+  ) -> cst::PropertySort<'a> {
     let mut sort = self.inner.sort_properties();
     match sort_option(options, "pinCommentHeaders") {
       Some(rule) if rule.is_function() => {
         sort = sort.pin_comment_headers_with(move |prop, comments| {
+          if callback_error.borrow().is_some() {
+            return 0;
+          }
           let element = JsValue::from(ObjectProp {
             inner: prop.clone(),
           });
-          pinned_comment_count(&rule, &element, comments)
+          match pinned_comment_count(&rule, &element, comments) {
+            Ok(count) => count,
+            Err(err) => {
+              *callback_error.borrow_mut() = Some(err);
+              0
+            }
+          }
         })
       }
       Some(rule) if rule.is_truthy() => sort = sort.pin_comment_headers(),
       _ => {}
     }
-    if sorts_within_groups(options) {
+    if within_groups {
       sort = sort.within_groups();
     }
     sort
@@ -1386,7 +1445,8 @@ impl JsonObject {
   /// a comment written after it on the same line. Commas are moved to suit the new order.
   ///
   /// The sort is stable, so properties that compare equal keep the order they were written in.
-  /// If the comparator throws, the object is left exactly as it was and the error is rethrown.
+  /// If the comparator or `pinCommentHeaders` callback throws, the object is left as it was and
+  /// the error is rethrown.
   /// @param compare - Compares two properties, like the callback `Array.prototype.sort` takes.
   /// Properties are sorted by name when it is omitted.
   #[wasm_bindgen(js_name = sortProperties)]
@@ -1404,11 +1464,33 @@ impl JsonObject {
         "Expected a comparator function; pass sort options as the second argument",
       ));
     }
+    let within_groups = sorts_within_groups(options);
+    let callback_error: RefCell<Option<JsValue>> = RefCell::new(None);
     let Some(compare) = compare else {
-      self.sort(options).by_key(|prop| prop.decoded_name());
+      self
+        .sort(options, within_groups, &callback_error)
+        .by_key(|prop| {
+          if callback_error.borrow().is_some() {
+            None
+          } else {
+            Some(prop.decoded_name())
+          }
+        });
+      if let Some(err) = callback_error.into_inner() {
+        return Err(err);
+      }
       return Ok(());
     };
+    let before_children = self.inner.children();
     let props = self.inner.properties();
+    let before_child_indexes =
+      props.iter().map(|p| p.child_index()).collect::<Vec<_>>();
+    let starts_group = within_groups.then(|| {
+      props
+        .iter()
+        .map(|p| p.has_blank_line_before())
+        .collect::<Vec<_>>()
+    });
     let values = props
       .iter()
       .map(|prop| {
@@ -1417,13 +1499,28 @@ impl JsonObject {
         })
       })
       .collect::<Vec<_>>();
-    let order = comparator_order(compare.unchecked_ref(), &values)?;
-    let child_indexes =
-      props.iter().map(|p| p.child_index()).collect::<Vec<_>>();
-    let ranks = ranks_by_child_index(&order, &child_indexes);
+    let order = sort_positions(
+      compare.unchecked_ref(),
+      &values,
+      starts_group.as_deref(),
+    )?;
+    // leave the object as the comparator left it if it mutated this object's children
+    if !children_unchanged(&before_children, self.inner.children().len()) {
+      return Ok(());
+    }
+    let ranks = ranks_by_child_index(&order, &before_child_indexes);
     self
-      .sort(options)
-      .by_key(|prop| ranks.get(&prop.child_index()).copied());
+      .sort(options, within_groups, &callback_error)
+      .by_key(|prop| {
+        if callback_error.borrow().is_some() {
+          None
+        } else {
+          ranks.get(&prop.child_index()).copied()
+        }
+      });
+    if let Some(err) = callback_error.into_inner() {
+      return Err(err);
+    }
     Ok(())
   }
 
@@ -2025,21 +2122,35 @@ impl JsonArray {
     Ok(Node { inner: node })
   }
 
-  fn sort<'a>(&'a self, options: &'a JsValue) -> cst::ElementSort<'a> {
+  fn sort<'a>(
+    &'a self,
+    options: &'a JsValue,
+    within_groups: bool,
+    callback_error: &'a RefCell<Option<JsValue>>,
+  ) -> cst::ElementSort<'a> {
     let mut sort = self.inner.sort_elements();
     match sort_option(options, "pinCommentHeaders") {
       Some(rule) if rule.is_function() => {
         sort = sort.pin_comment_headers_with(move |element, comments| {
+          if callback_error.borrow().is_some() {
+            return 0;
+          }
           let element = JsValue::from(Node {
             inner: element.clone(),
           });
-          pinned_comment_count(&rule, &element, comments)
+          match pinned_comment_count(&rule, &element, comments) {
+            Ok(count) => count,
+            Err(err) => {
+              *callback_error.borrow_mut() = Some(err);
+              0
+            }
+          }
         })
       }
       Some(rule) if rule.is_truthy() => sort = sort.pin_comment_headers(),
       _ => {}
     }
-    if sorts_within_groups(options) {
+    if within_groups {
       sort = sort.within_groups();
     }
     sort
@@ -2051,7 +2162,8 @@ impl JsonArray {
   /// a comment written after it on the same line. Commas are moved to suit the new order.
   ///
   /// The sort is stable, so elements that compare equal keep the order they were written in.
-  /// If the comparator throws, the array is left exactly as it was and the error is rethrown.
+  /// If the comparator or `pinCommentHeaders` callback throws, the array is left as it was and
+  /// the error is rethrown.
   /// @param compare - Compares two elements, like the callback `Array.prototype.sort` takes.
   /// Elements are sorted by their text when it is omitted.
   #[wasm_bindgen(js_name = sortElements)]
@@ -2069,11 +2181,35 @@ impl JsonArray {
         "Expected a comparator function; pass sort options as the second argument",
       ));
     }
+    let within_groups = sorts_within_groups(options);
+    let callback_error: RefCell<Option<JsValue>> = RefCell::new(None);
     let Some(compare) = compare else {
-      self.sort(options).by_key(|element| element.to_string());
+      self
+        .sort(options, within_groups, &callback_error)
+        .by_key(|element| {
+          if callback_error.borrow().is_some() {
+            None
+          } else {
+            Some(element.to_string())
+          }
+        });
+      if let Some(err) = callback_error.into_inner() {
+        return Err(err);
+      }
       return Ok(());
     };
+    let before_children = self.inner.children();
     let elements = self.inner.elements();
+    let before_child_indexes = elements
+      .iter()
+      .map(|element| element.child_index())
+      .collect::<Vec<_>>();
+    let starts_group = within_groups.then(|| {
+      elements
+        .iter()
+        .map(|element| element.has_blank_line_before())
+        .collect::<Vec<_>>()
+    });
     let values = elements
       .iter()
       .map(|element| {
@@ -2082,15 +2218,28 @@ impl JsonArray {
         })
       })
       .collect::<Vec<_>>();
-    let order = comparator_order(compare.unchecked_ref(), &values)?;
-    let child_indexes = elements
-      .iter()
-      .map(|element| element.child_index())
-      .collect::<Vec<_>>();
-    let ranks = ranks_by_child_index(&order, &child_indexes);
+    let order = sort_positions(
+      compare.unchecked_ref(),
+      &values,
+      starts_group.as_deref(),
+    )?;
+    // leave the array as the comparator left it if it mutated this array's children
+    if !children_unchanged(&before_children, self.inner.children().len()) {
+      return Ok(());
+    }
+    let ranks = ranks_by_child_index(&order, &before_child_indexes);
     self
-      .sort(options)
-      .by_key(|element| ranks.get(&element.child_index()).copied());
+      .sort(options, within_groups, &callback_error)
+      .by_key(|element| {
+        if callback_error.borrow().is_some() {
+          None
+        } else {
+          ranks.get(&element.child_index()).copied()
+        }
+      });
+    if let Some(err) = callback_error.into_inner() {
+      return Err(err);
+    }
     Ok(())
   }
 
