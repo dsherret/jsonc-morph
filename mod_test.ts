@@ -2755,3 +2755,52 @@ Deno.test("setValue - preserves non-finite numbers, -0, BigInt, and undefined se
   );
   assertEquals(parseToValue("42"), 42);
 });
+
+Deno.test("parseStrict and parseToValueStrict - explicit undefined options remain false", () => {
+  assertThrows(() =>
+    parseStrict('{\n  // comment\n  "a": 1\n}', { allowComments: undefined })
+  );
+  assertThrows(() =>
+    parseToValueStrict('{"a": 1,}', { allowTrailingCommas: undefined })
+  );
+  assertThrows(() =>
+    parseStrict("{'a': 1}", {
+      allowComments: true,
+      allowSingleQuotedStrings: undefined,
+    })
+  );
+  assertEquals(parseStrict('{"a": 1}', null).toValue(), { a: 1 });
+  assertEquals(parseToValueStrict('{"a": 1}', null), { a: 1 });
+  assertThrows(() => parseStrict('{"a": 1,}', null));
+  assertThrows(() => parseToValueStrict('{"a": 1,}', null));
+  assertThrows(() =>
+    parseStrict('{\n  // comment\n  "a": 1\n}', {
+      allowComments: null as unknown as boolean,
+    })
+  );
+  assertThrows(() =>
+    parseToValueStrict('{\n  // comment\n  "a": 1\n}', {
+      allowComments: 0 as unknown as boolean,
+    })
+  );
+  assertEquals(
+    parseToValueStrict('{\n  // ok\n  "a": 1\n}', {
+      allowComments: true,
+      allowTrailingCommas: undefined,
+    }),
+    { a: 1 },
+  );
+});
+
+Deno.test("parse - error messages include line and column numbers", () => {
+  assertThrows(
+    () => parse('{\n  "a": @\n}'),
+    Error,
+    "on line 2 column 8",
+  );
+  assertThrows(
+    () => parseStrict('{\n  // comment\n  "a": 1\n}'),
+    Error,
+    "on line 2 column 3",
+  );
+});

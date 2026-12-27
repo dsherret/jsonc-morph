@@ -56,9 +56,9 @@ const STRICT_DEFAULTS: Required<ParseOptions> = {
  */
 export function parseStrict(
   text: string,
-  options?: ParseOptions,
+  options?: ParseOptions | null,
 ): RootNode {
-  return parse(text, { ...STRICT_DEFAULTS, ...options });
+  return parse(text, mergeStrictOptions(options));
 }
 
 /**
@@ -72,7 +72,25 @@ export function parseStrict(
  */
 export function parseToValueStrict(
   text: string,
-  options?: ParseOptions,
+  options?: ParseOptions | null,
 ): JsonValue | undefined {
-  return parseToValue(text, { ...STRICT_DEFAULTS, ...options });
+  return parseToValue(text, mergeStrictOptions(options));
+}
+
+function mergeStrictOptions(
+  options?: ParseOptions | null,
+): Required<ParseOptions> {
+  if (typeof options !== "object" || options === null) {
+    return STRICT_DEFAULTS;
+  }
+  // skip non-boolean values (like explicit undefined) so Rust does not fall
+  // back to permissive ParseOptions::default()
+  const merged: Required<ParseOptions> = { ...STRICT_DEFAULTS };
+  for (const key of Object.keys(STRICT_DEFAULTS) as (keyof ParseOptions)[]) {
+    const value = options[key];
+    if (typeof value === "boolean") {
+      merged[key] = value;
+    }
+  }
+  return merged;
 }
