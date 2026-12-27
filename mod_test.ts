@@ -3034,3 +3034,106 @@ Deno.test("sortProperties and sortElements - mutating container inside comparato
   });
   assertEquals(arrRoot.toString(), "[99, 2, 1]");
 });
+
+Deno.test("Node - isObjectProp, asObjectProp, and asObjectPropOrThrow", () => {
+  const root = parse('{"a": 1, "b": {"nested": 2}}');
+  const obj = root.asObjectOrThrow();
+  const valueNode = obj.getOrThrow("a").valueOrThrow();
+
+  assertEquals(valueNode.isObjectProp(), false);
+  assertEquals(valueNode.asObjectProp(), undefined);
+  assertThrows(() => valueNode.asObjectPropOrThrow(), Error, "object property");
+
+  // non-property container also returns false/undefined
+  const nestedObjNode = obj.getOrThrow("b").valueOrThrow();
+  assertEquals(nestedObjNode.isContainer(), true);
+  assertEquals(nestedObjNode.isObjectProp(), false);
+  assertEquals(nestedObjNode.asObjectProp(), undefined);
+
+  const parentPropNode = valueNode.parentOrThrow();
+  assertEquals(parentPropNode.isObjectProp(), true);
+  assertEquals(parentPropNode.asObjectProp()?.decodedName(), "a");
+  assertEquals(parentPropNode.asObjectPropOrThrow().decodedName(), "a");
+
+  // returned node from ObjectProp.replaceWith can be converted back to ObjectProp
+  const replaced = obj.getOrThrow("b").replaceWith("c", 3);
+  assertExists(replaced);
+  const replacedProp = replaced.asObjectPropOrThrow();
+  assertEquals(replacedProp.decodedName(), "c");
+  assertEquals(replacedProp.valueOrThrow().numberValue(), "3");
+
+  // replaceWith returns the new node on a root value and undefined when detached
+  const numRoot = parse("42");
+  const numLit = numRoot.valueOrThrow().asNumberLitOrThrow();
+  const replacement = numLit.replaceWith("done");
+  assertEquals(replacement?.toString(), '"done"');
+  assertEquals(numLit.replaceWith("again"), undefined);
+
+  // isLeaf is true for literals, word literals, trivia, and tokens
+  const leafRoot = parse("{ /* c */ bare: 1 }");
+  const leafChildren = leafRoot.asObjectOrThrow().children();
+  assertEquals(leafChildren.find((n) => n.isToken())?.isLeaf(), true);
+  assertEquals(leafChildren.find((n) => n.isComment())?.isLeaf(), true);
+  assertEquals(leafChildren.find((n) => n.isWhitespace())?.isLeaf(), true);
+  assertEquals(
+    leafRoot.asObjectOrThrow().getOrThrow("bare").children()[0].isLeaf(),
+    true,
+  );
+});
+
+Deno.test("CST typed nodes - toString returns JSONC text", () => {
+  const root = parse(
+    '{ \'str\': \'hi\', num: 1.0, "bool": false, "nil": null, "arr": [1, /* c */ 2] }',
+  );
+  const obj = root.asObjectOrThrow();
+
+  assertEquals(
+    obj.toString(),
+    '{ \'str\': \'hi\', num: 1.0, "bool": false, "nil": null, "arr": [1, /* c */ 2] }',
+  );
+  assertEquals(obj.getOrThrow("str").nameOrThrow().toString(), "'str'");
+  assertEquals(obj.getOrThrow("num").nameOrThrow().toString(), "num");
+  assertEquals(
+    obj.getOrThrow("str").valueOrThrow().asStringLitOrThrow().toString(),
+    "'hi'",
+  );
+  assertEquals(
+    obj.getOrThrow("num").valueOrThrow().asNumberLitOrThrow().toString(),
+    "1.0",
+  );
+  assertEquals(
+    obj.getOrThrow("bool").valueOrThrow().asBooleanLitOrThrow().toString(),
+    "false",
+  );
+  assertEquals(
+    obj.getOrThrow("nil").valueOrThrow().asNullKeywordOrThrow().toString(),
+    "null",
+  );
+  assertEquals(obj.getIfArrayOrThrow("arr").toString(), "[1, /* c */ 2]");
+  assertEquals(
+    obj.getOrThrow("num").nameOrThrow().asWordLitOrThrow().toString(),
+    "num",
+  );
+});
+
+Deno.test("ObjectPropName - asStringLit, asWordLit, and sibling iterators", () => {
+  const root = parse('{ "quoted" /* c */: 1, bare: 2 }');
+  const obj = root.asObjectOrThrow();
+
+  const quotedName = obj.getOrThrow("quoted").nameOrThrow();
+  assertEquals(quotedName.asStringLit()?.decodedValue(), "quoted");
+  assertEquals(quotedName.asStringLitOrThrow().rawValue(), '"quoted"');
+  assertEquals(quotedName.asWordLit(), undefined);
+  assertThrows(() => quotedName.asWordLitOrThrow(), Error, "word literal");
+  assertEquals(quotedName.previousSiblings().length, 0);
+  assertEquals(
+    quotedName.nextSiblings().some((n) => n.isComment()),
+    true,
+  );
+
+  const bareName = obj.getOrThrow("bare").nameOrThrow();
+  assertEquals(bareName.asWordLit()?.value(), "bare");
+  assertEquals(bareName.asWordLitOrThrow().value(), "bare");
+  assertEquals(bareName.asStringLit(), undefined);
+  assertThrows(() => bareName.asStringLitOrThrow(), Error, "string literal");
+});
