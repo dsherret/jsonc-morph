@@ -67,12 +67,12 @@ export function parseStrict(
  * You can selectively enable extensions by setting options to `true`.
  * @param text - The JSON text to parse
  * @param options - Optional parsing options (all default to `false`)
- * @returns The plain JavaScript value (object, array, string, number, boolean, or null)
- * @throws If the text cannot be parsed or converted
+ * @returns The plain JavaScript value (object, array, string, number, boolean, or null), or undefined if the document is empty
+ * @throws If the text cannot be parsed
  */
 export function parseToValueStrict(
   text: string,
   options?: ParseOptions,
-): JsonValue {
+): JsonValue | undefined {
   return parseToValue(text, { ...STRICT_DEFAULTS, ...options });
 }

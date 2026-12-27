@@ -62,14 +62,17 @@ async function typeCheck(cwd: string) {
 }
 
 function consumerSource() {
-  return `import { type JsonObject, type ObjectProp, parse, parseStrict } from "jsonc-morph";
+  return `import { type JsonObject, type ObjectProp, parse, parseStrict, parseToValue, parseToValueStrict } from "jsonc-morph";
 
 type IsAny<T> = 0 extends (1 & T) ? true : false;
 function notAny<T>(_value: IsAny<T> extends true ? never : T) {}
 
 const root = parse('{ "a": 1 }');
 notAny(root);
+notAny(root.toValue());
 notAny(parseStrict("{}"));
+notAny(parseToValue("{}"));
+notAny(parseToValueStrict("{}"));
 
 const obj: JsonObject = root.asObjectOrThrow();
 notAny(obj);

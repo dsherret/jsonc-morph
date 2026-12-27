@@ -45,9 +45,9 @@ const replacements: Array<[RegExp, string]> = [
   // parseToValue and toValue methods
   [
     /parseToValue\([^)]*\): any/g,
-    (match) => match.replace(": any", ": JsonValue"),
+    (match) => match.replace(": any", ": JsonValue | undefined"),
   ],
-  [/toValue\(\): any/g, "toValue(): JsonValue"],
+  [/toValue\(\): any/g, "toValue(): JsonValue | undefined"],
 
   [/newlineKind\(\): string/g, 'newlineKind(): "\\n" | "\\r\\n" | "\\r"'],
 ];
