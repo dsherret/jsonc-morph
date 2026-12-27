@@ -2804,3 +2804,233 @@ Deno.test("parse - error messages include line and column numbers", () => {
     "on line 2 column 3",
   );
 });
+
+Deno.test("sortProperties - comparator returning Symbol, BigInt, or throwing valueOf does not leak WASM stack", () => {
+  const root = parse('{"b": 2, "a": 1}');
+  const obj = root.asObjectOrThrow();
+
+  assertThrows(
+    () => obj.sortProperties(() => Symbol("x") as unknown as number),
+    TypeError,
+  );
+  assertThrows(
+    () => obj.sortProperties(() => 1n as unknown as number),
+    TypeError,
+  );
+  assertThrows(
+    () =>
+      obj.sortProperties(() => ({ valueOf: () => 1n }) as unknown as number),
+    TypeError,
+  );
+  // repeated throwing valueOf conversions must not exhaust the WASM stack
+  for (let i = 0; i < 3000; i++) {
+    assertThrows(
+      () =>
+        obj.sortProperties(() =>
+          ({
+            valueOf() {
+              throw new Error("valueOf boom");
+            },
+          }) as unknown as number
+        ),
+      Error,
+      "valueOf boom",
+    );
+  }
+  assertEquals(root.toString(), '{"b": 2, "a": 1}');
+});
+
+Deno.test("sortProperties and sortElements - throwing pinCommentHeaders rethrows and leaves container untouched", () => {
+  const objText = '{\n  // header\n  "b": 2,\n  // second\n  "a": 1\n}';
+  const objRoot = parse(objText);
+  let objCalls = 0;
+  assertThrows(
+    () =>
+      objRoot.asObjectOrThrow().sortProperties(undefined, {
+        pinCommentHeaders: () => {
+          objCalls++;
+          if (objCalls === 2) {
+            throw new Error("pin boom");
+          }
+          return 0;
+        },
+      }),
+    Error,
+    "pin boom",
+  );
+  assertEquals(objCalls, 2);
+  assertEquals(objRoot.toString(), objText);
+
+  // also rethrows on a 1-element multiline container
+  const singleText = '{\n  // only\n  "a": 1\n}';
+  const singleRoot = parse(singleText);
+  assertThrows(
+    () =>
+      singleRoot.asObjectOrThrow().sortProperties(undefined, {
+        pinCommentHeaders: () => {
+          throw new Error("single pin boom");
+        },
+      }),
+    Error,
+    "single pin boom",
+  );
+  assertEquals(singleRoot.toString(), singleText);
+
+  // also with a comparator
+  assertThrows(
+    () =>
+      objRoot.asObjectOrThrow().sortProperties(
+        (a, b) => (a.decodedName() ?? "").localeCompare(b.decodedName() ?? ""),
+        {
+          pinCommentHeaders: () => {
+            throw new Error("pin cmp boom");
+          },
+        },
+      ),
+    Error,
+    "pin cmp boom",
+  );
+  assertEquals(objRoot.toString(), objText);
+
+  const arrText = "[\n  // header\n  2,\n  1\n]";
+  const arrRoot = parse(arrText);
+  assertThrows(
+    () =>
+      arrRoot.asArrayOrThrow().sortElements(
+        (a, b) => Number(a.toString()) - Number(b.toString()),
+        {
+          pinCommentHeaders: () => {
+            throw new Error("arr pin boom");
+          },
+        },
+      ),
+    Error,
+    "arr pin boom",
+  );
+  assertEquals(arrRoot.toString(), arrText);
+});
+
+Deno.test("sortProperties and sortElements - withinGroups does not compare across groups", () => {
+  const objRoot = parse(`{
+  "solo": 0, // inline
+
+  // section 1
+  "b": 2
+  "a": 1
+
+  // section 2
+  "z": "second",
+  "y": "first"
+}`);
+  const seenObjPairs: [string, string][] = [];
+  objRoot.asObjectOrThrow().sortProperties(
+    (a, b) => {
+      const left = a.decodedName() ?? "";
+      const right = b.decodedName() ?? "";
+      seenObjPairs.push([left, right]);
+      return left.localeCompare(right);
+    },
+    { withinGroups: true },
+  );
+  assertEquals(
+    seenObjPairs.every(([l, r]) =>
+      (["a", "b"].includes(l) && ["a", "b"].includes(r)) ||
+      (["y", "z"].includes(l) && ["y", "z"].includes(r))
+    ),
+    true,
+  );
+  assertEquals(
+    objRoot.toString(),
+    `{
+  "solo": 0, // inline
+
+  // section 1
+  "a": 1,
+  "b": 2,
+
+  // section 2
+  "y": "first",
+  "z": "second"
+}`,
+  );
+
+  const arrRoot = parse(`[
+  99,
+
+  // numbers
+  2,
+  1,
+
+  // strings
+  "b",
+  "a"
+]`);
+  const seenArrPairs: [string, string][] = [];
+  arrRoot.asArrayOrThrow().sortElements(
+    (a, b) => {
+      seenArrPairs.push([a.toString(), b.toString()]);
+      return a.toString().localeCompare(b.toString());
+    },
+    { withinGroups: true },
+  );
+  assertEquals(
+    seenArrPairs.every(([l, r]) =>
+      (["1", "2"].includes(l) && ["1", "2"].includes(r)) ||
+      (['"a"', '"b"'].includes(l) && ['"a"', '"b"'].includes(r))
+    ),
+    true,
+  );
+  assertEquals(
+    arrRoot.toString(),
+    `[
+  99,
+
+  // numbers
+  1,
+  2,
+
+  // strings
+  "a",
+  "b"
+]`,
+  );
+});
+
+Deno.test("sortProperties and sortElements - mutating container inside comparator gives up safely", () => {
+  const objRoot = parse('{"b": 2, "a": 1}');
+  const obj = objRoot.asObjectOrThrow();
+  let inserted = false;
+  obj.sortProperties((a, b) => {
+    if (!inserted) {
+      inserted = true;
+      obj.insert(0, "z", 0);
+    }
+    return (a.decodedName() ?? "").localeCompare(b.decodedName() ?? "");
+  });
+  // leaves the object as the comparator left it rather than mis-sorting "z"
+  assertEquals(objRoot.toString(), '{\n  "z": 0,\n  "b": 2,\n  "a": 1\n}');
+
+  // balanced replaceWith keeps the same child count while detaching the old property
+  const replaceRoot = parse('{"b": 2, "a": 1}');
+  let replaced = false;
+  replaceRoot.asObjectOrThrow().sortProperties((a, b) => {
+    if (!replaced) {
+      replaced = true;
+      a.replaceWith("c", 3);
+    }
+    return (a.decodedName() ?? "").localeCompare(b.decodedName() ?? "");
+  });
+  assertEquals(replaceRoot.toString(), '{"c": 3, "a": 1}');
+
+  const arrRoot = parse("[2, 1]");
+  const arr = arrRoot.asArrayOrThrow();
+  let arrInserted = false;
+  arr.sortElements((a, b) => {
+    if (!arrInserted) {
+      arrInserted = true;
+      arr.insert(0, 99);
+    }
+    return Number(a.toString()) - Number(b.toString());
+  });
+  assertEquals(arrRoot.toString(), "[99, 2, 1]");
+});
