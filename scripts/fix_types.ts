@@ -11,9 +11,6 @@ let content = await Deno.readTextFile(dtsPath);
 // Be careful to only replace in function signatures, not in other contexts
 
 const replacements: Array<[RegExp, string]> = [
-  // RootNode.setValue
-  [/setValue\(root_value: any\)/g, "setValue(root_value: JsonValue)"],
-
   // JsonObject methods
   [
     /append\(key: string, value: any\)/g,
@@ -31,7 +28,7 @@ const replacements: Array<[RegExp, string]> = [
     "insert(index: number, value: JsonValue)",
   ],
 
-  // ObjectProp.setValue
+  // RootNode.setValue and ObjectProp.setValue
   [/setValue\(value: any\)/g, "setValue(value: JsonValue)"],
 
   // All replaceWith methods
@@ -43,10 +40,7 @@ const replacements: Array<[RegExp, string]> = [
   ],
 
   // parseToValue and toValue methods
-  [
-    /parseToValue\([^)]*\): any/g,
-    (match) => match.replace(": any", ": JsonValue | undefined"),
-  ],
+  [/(parseToValue\([^)]*\)): any/g, "$1: JsonValue | undefined"],
   [/toValue\(\): any/g, "toValue(): JsonValue | undefined"],
 
   [/newlineKind\(\): string/g, 'newlineKind(): "\\n" | "\\r\\n" | "\\r"'],

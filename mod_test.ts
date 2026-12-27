@@ -688,10 +688,9 @@ Deno.test("JsonObjectProp - setValue changes property value", () => {
   const nameProp = obj.get("name");
   assertExists(nameProp);
 
-  nameProp.setValue('"new"');
+  nameProp.setValue("new");
 
-  const output = root.toString();
-  assertEquals(output.includes("new"), true);
+  assertEquals(root.toString(), '{"name": "new"}');
 });
 
 Deno.test("JsonObjectProp - previousProperty navigates to previous", () => {
@@ -823,10 +822,9 @@ Deno.test("RootNode - setValue changes root value", () => {
   const text = "null";
   const root = parse(text);
 
-  root.setValue('{"new": "value"}');
+  root.setValue({ new: "value" });
 
-  const output = root.toString();
-  assertEquals(output.includes("new"), true);
+  assertEquals(root.toValue(), { new: "value" });
 });
 
 Deno.test("RootNode - clearChildren removes all children", () => {
@@ -950,12 +948,8 @@ Deno.test("JsonArray.append - accepts mixed types", () => {
   arr.append([1, 2, 3]);
   arr.append(null);
 
-  // Check actual node values instead of string includes
-  // Note: elements() returns all value nodes, which may be more than we appended
-  // due to how the CST is structured when dynamically building
   const elements = arr.elements();
-  // Check that we have at least 6 elements (we might have more due to CST structure)
-  assertEquals(elements.length >= 6, true);
+  assertEquals(elements.length, 6);
   // Verify the values by checking that each type exists
   assertEquals(elements.some((e) => e.asString() === "string"), true);
   assertEquals(elements.some((e) => e.numberValue() === "123"), true);
@@ -1893,6 +1887,9 @@ Deno.test("parse - strict mode (all options disabled)", () => {
     allowSingleQuotedStrings: false,
     allowHexadecimalNumbers: false,
     allowUnaryPlusNumbers: false,
+    allowBareDecimalPointNumbers: false,
+    allowNonFiniteNumbers: false,
+    allowExtendedStringEscapes: false,
   });
   assertExists(root);
   const obj = root.asObjectOrThrow();

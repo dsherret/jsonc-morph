@@ -32,11 +32,20 @@ jobs:
       - name: build
         run: deno task build
 
+      - name: rust checks
+        run: |
+          cargo fmt --check
+          cargo clippy --target wasm32-unknown-unknown -- -D warnings
+          cargo test --lib
+
       - name: fmt
         run: deno fmt --check
 
       - name: lint
         run: deno lint
+
+      - name: check scripts
+        run: deno check scripts/*.ts
 
       - name: test
         run: deno test -P
