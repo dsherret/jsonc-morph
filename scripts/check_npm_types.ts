@@ -84,6 +84,17 @@ notAny(obj.insert(0, "b", 1));
 const prop: ObjectProp = obj.getOrThrow("a");
 notAny(prop);
 notAny(prop.name());
+notAny(prop.nameOrThrow().asStringLit());
+notAny(prop.nameOrThrow().asStringLitOrThrow());
+notAny(prop.nameOrThrow().asWordLit());
+notAny(prop.nameOrThrow().asWordLitOrThrow());
+notAny(prop.nameOrThrow().previousSiblings());
+notAny(prop.nameOrThrow().nextSiblings());
+notAny(obj.toString());
+const propNode = prop.valueOrThrow().parentOrThrow();
+notAny(propNode.isObjectProp());
+notAny(propNode.asObjectProp());
+notAny(propNode.asObjectPropOrThrow());
 
 declare const unknownValue: unknown;
 // @ts-expect-error unknown is not a JsonValue

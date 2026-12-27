@@ -688,7 +688,7 @@ impl RootNode {
 }
 
 /// Represents a generic node in the CST.
-/// Can be a container node (object, array, property) or a leaf node (string, number, boolean, null).
+/// Can be a container node (root, object, array, or property) or a leaf node (literal value, word literal, trivia, or token).
 #[wasm_bindgen]
 #[derive(Clone)]
 pub struct Node {
@@ -705,18 +705,54 @@ impl Node {
     self.inner.remove();
   }
 
-  /// Returns true if this node is a container (object, array, or property).
+  /// Returns true if this node is a container (root, object, array, or property).
   /// @returns true if this is a container node
   #[wasm_bindgen(js_name = isContainer)]
   pub fn is_container(&self) -> bool {
     matches!(self.inner, JsoncCstNode::Container(_))
   }
 
-  /// Returns true if this node is a leaf value (string, number, boolean, null).
+  /// Returns true if this node is a leaf node (literal value, word literal, trivia, or token).
   /// @returns true if this is a leaf node
   #[wasm_bindgen(js_name = isLeaf)]
   pub fn is_leaf(&self) -> bool {
     matches!(self.inner, JsoncCstNode::Leaf(_))
+  }
+
+  /// Returns true if this node is an object property.
+  /// @returns true if this node is an object property
+  #[wasm_bindgen(js_name = isObjectProp)]
+  pub fn is_object_prop(&self) -> bool {
+    matches!(
+      self.inner,
+      JsoncCstNode::Container(CstContainerNode::ObjectProp(_))
+    )
+  }
+
+  /// Converts this node to an object property if it is one.
+  /// @returns The object property, or undefined if this node is not an object property
+  #[wasm_bindgen(js_name = asObjectProp)]
+  pub fn as_object_prop(&self) -> Option<ObjectProp> {
+    match &self.inner {
+      JsoncCstNode::Container(CstContainerNode::ObjectProp(prop)) => {
+        Some(ObjectProp {
+          inner: prop.clone(),
+        })
+      }
+      _ => None,
+    }
+  }
+
+  /// Converts this node to an object property, throwing if it's not one.
+  /// @returns The object property
+  /// @throws If this node is not an object property
+  #[wasm_bindgen(js_name = asObjectPropOrThrow)]
+  pub fn as_object_prop_or_throw(&self) -> Result<ObjectProp, JsValue> {
+    self.as_object_prop().ok_or_else(|| {
+      throw_error(
+        "Expected an object property node, but found a different type",
+      )
+    })
   }
 
   /// Converts this node to an object if it is one.
@@ -1546,7 +1582,7 @@ impl JsonObject {
 
   /// Replaces this object with a new value.
   /// @param replacement - The new value to replace this object with
-  /// @returns The new node that replaced this one, or undefined if this was the root value
+  /// @returns The new node that replaced this one, or undefined if this node is detached
   #[wasm_bindgen(js_name = replaceWith)]
   pub fn replace_with(
     &self,
@@ -1560,6 +1596,13 @@ impl JsonObject {
         .replace_with(cst_input)
         .map(|n| Node { inner: n }),
     )
+  }
+
+  /// Returns the object exactly as it was written, trivia and all.
+  /// @returns The JSONC text of this object
+  #[wasm_bindgen(js_name = toString)]
+  pub fn to_string_output(&self) -> String {
+    self.inner.to_string()
   }
 
   /// Returns the parent node in the CST.
@@ -1688,6 +1731,54 @@ impl ObjectPropName {
     })
   }
 
+  /// Returns the property name exactly as it was written.
+  /// @returns The JSONC text of this property name
+  #[wasm_bindgen(js_name = toString)]
+  pub fn to_string_output(&self) -> String {
+    match &self.inner {
+      cst::ObjectPropName::String(s) => s.to_string(),
+      cst::ObjectPropName::Word(w) => w.to_string(),
+    }
+  }
+
+  /// Returns this property name as a StringLit if it is quoted.
+  /// @returns The StringLit, or undefined if this property name is unquoted
+  #[wasm_bindgen(js_name = asStringLit)]
+  pub fn as_string_lit(&self) -> Option<StringLit> {
+    self.inner.as_string_lit().map(|s| StringLit { inner: s })
+  }
+
+  /// Returns this property name as a StringLit, throwing if it is unquoted.
+  /// @returns The StringLit
+  /// @throws If this property name is not a string literal
+  #[wasm_bindgen(js_name = asStringLitOrThrow)]
+  pub fn as_string_lit_or_throw(&self) -> Result<StringLit, JsValue> {
+    self.as_string_lit().ok_or_else(|| {
+      throw_error(
+        "Expected a string literal property name, but found a word literal",
+      )
+    })
+  }
+
+  /// Returns this property name as a WordLit if it is unquoted.
+  /// @returns The WordLit, or undefined if this property name is quoted
+  #[wasm_bindgen(js_name = asWordLit)]
+  pub fn as_word_lit(&self) -> Option<WordLit> {
+    self.inner.as_word_lit().map(|w| WordLit { inner: w })
+  }
+
+  /// Returns this property name as a WordLit, throwing if it is quoted.
+  /// @returns The WordLit
+  /// @throws If this property name is not a word literal
+  #[wasm_bindgen(js_name = asWordLitOrThrow)]
+  pub fn as_word_lit_or_throw(&self) -> Result<WordLit, JsValue> {
+    self.as_word_lit().ok_or_else(|| {
+      throw_error(
+        "Expected a word literal property name, but found a string literal",
+      )
+    })
+  }
+
   /// Returns the parent node in the CST.
   /// @returns The parent node, or undefined if this is the root
   #[wasm_bindgen(js_name = parent)]
@@ -1731,11 +1822,33 @@ impl ObjectPropName {
     self.inner.previous_sibling().map(|s| Node { inner: s })
   }
 
+  /// Returns all previous sibling nodes.
+  /// @returns Array of previous siblings
+  #[wasm_bindgen(js_name = previousSiblings)]
+  pub fn previous_siblings(&self) -> Vec<Node> {
+    self
+      .inner
+      .previous_siblings()
+      .map(|s| Node { inner: s })
+      .collect()
+  }
+
   /// Returns the next sibling node.
   /// @returns The next sibling, or undefined if this is the last child
   #[wasm_bindgen(js_name = nextSibling)]
   pub fn next_sibling(&self) -> Option<Node> {
     self.inner.next_sibling().map(|s| Node { inner: s })
+  }
+
+  /// Returns all next sibling nodes.
+  /// @returns Array of next siblings
+  #[wasm_bindgen(js_name = nextSiblings)]
+  pub fn next_siblings(&self) -> Vec<Node> {
+    self
+      .inner
+      .next_siblings()
+      .map(|s| Node { inner: s })
+      .collect()
   }
 
   /// Returns the indentation string used at this node's depth.
@@ -1901,7 +2014,7 @@ impl ObjectProp {
   /// This allows changing both the property name and its value.
   /// @param key - The new property name
   /// @param replacement - The new value for the property
-  /// @returns The new node that replaced this property, or undefined if this was the root value
+  /// @returns The new node that replaced this property, or undefined if this node is detached
   #[wasm_bindgen(js_name = replaceWith)]
   pub fn replace_with(
     &self,
@@ -2259,7 +2372,7 @@ impl JsonArray {
 
   /// Replaces this array with a new value.
   /// @param value - The new value to replace this array with
-  /// @returns The new node that replaced this one, or undefined if this was the root value
+  /// @returns The new node that replaced this one, or undefined if this node is detached
   #[wasm_bindgen(js_name = replaceWith)]
   pub fn replace_with(&self, value: JsValue) -> Result<Option<Node>, JsValue> {
     let cst_input = js_value_to_cst_input(&value)?;
@@ -2270,6 +2383,13 @@ impl JsonArray {
         .replace_with(cst_input)
         .map(|n| Node { inner: n }),
     )
+  }
+
+  /// Returns the array exactly as it was written, trivia and all.
+  /// @returns The JSONC text of this array
+  #[wasm_bindgen(js_name = toString)]
+  pub fn to_string_output(&self) -> String {
+    self.inner.to_string()
   }
 
   /// Returns the parent node in the CST.
@@ -2415,7 +2535,7 @@ impl StringLit {
 
   /// Replaces this string literal with a new value.
   /// @param replacement - The new value to replace this string with
-  /// @returns The new node that replaced this one, or undefined if this was the root value
+  /// @returns The new node that replaced this one, or undefined if this node is detached
   #[wasm_bindgen(js_name = replaceWith)]
   pub fn replace_with(
     &self,
@@ -2429,6 +2549,13 @@ impl StringLit {
         .replace_with(cst_input)
         .map(|n| Node { inner: n }),
     )
+  }
+
+  /// Returns the string literal exactly as it was written.
+  /// @returns The raw JSONC text of this string literal
+  #[wasm_bindgen(js_name = toString)]
+  pub fn to_string_output(&self) -> String {
+    self.inner.to_string()
   }
 
   /// Removes this string literal from its parent.
@@ -2553,7 +2680,7 @@ impl NumberLit {
 
   /// Replaces this number literal with a new value.
   /// @param replacement - The new value to replace this number with
-  /// @returns The new node that replaced this one, or undefined if this was the root value
+  /// @returns The new node that replaced this one, or undefined if this node is detached
   #[wasm_bindgen(js_name = replaceWith)]
   pub fn replace_with(
     &self,
@@ -2567,6 +2694,13 @@ impl NumberLit {
         .replace_with(cst_input)
         .map(|n| Node { inner: n }),
     )
+  }
+
+  /// Returns the number literal exactly as it was written.
+  /// @returns The raw JSONC text of this number literal
+  #[wasm_bindgen(js_name = toString)]
+  pub fn to_string_output(&self) -> String {
+    self.inner.to_string()
   }
 
   /// Removes this node from its parent.
@@ -2689,7 +2823,7 @@ impl BooleanLit {
 
   /// Replaces this boolean literal with a new value.
   /// @param replacement - The new value to replace this boolean with
-  /// @returns The new node that replaced this one, or undefined if this was the root value
+  /// @returns The new node that replaced this one, or undefined if this node is detached
   #[wasm_bindgen(js_name = replaceWith)]
   pub fn replace_with(
     &self,
@@ -2703,6 +2837,13 @@ impl BooleanLit {
         .replace_with(cst_input)
         .map(|n| Node { inner: n }),
     )
+  }
+
+  /// Returns the boolean literal as text ("true" or "false").
+  /// @returns The JSONC text of this boolean literal
+  #[wasm_bindgen(js_name = toString)]
+  pub fn to_string_output(&self) -> String {
+    self.inner.to_string()
   }
 
   /// Removes this node from its parent.
@@ -2810,7 +2951,7 @@ pub struct NullKeyword {
 impl NullKeyword {
   /// Replaces this null keyword with a new value.
   /// @param replacement - The new value to replace this null with
-  /// @returns The new node that replaced this one, or undefined if this was the root value
+  /// @returns The new node that replaced this one, or undefined if this node is detached
   #[wasm_bindgen(js_name = replaceWith)]
   pub fn replace_with(
     &self,
@@ -2824,6 +2965,13 @@ impl NullKeyword {
         .replace_with(cst_input)
         .map(|n| Node { inner: n }),
     )
+  }
+
+  /// Returns the null keyword as text ("null").
+  /// @returns The JSONC text of this null keyword
+  #[wasm_bindgen(js_name = toString)]
+  pub fn to_string_output(&self) -> String {
+    self.inner.to_string()
   }
 
   /// Removes this node from its parent.
@@ -2947,7 +3095,7 @@ impl WordLit {
 
   /// Replaces this word literal with a new value.
   /// @param replacement - The new value to replace this word with
-  /// @returns The new node that replaced this one, or undefined if this was the root value
+  /// @returns The new node that replaced this one, or undefined if this node is detached
   #[wasm_bindgen(js_name = replaceWith)]
   pub fn replace_with(
     &self,
@@ -2961,6 +3109,13 @@ impl WordLit {
         .replace_with(cst_input)
         .map(|n| Node { inner: n }),
     )
+  }
+
+  /// Returns the word literal exactly as it was written.
+  /// @returns The raw JSONC text of this word literal
+  #[wasm_bindgen(js_name = toString)]
+  pub fn to_string_output(&self) -> String {
+    self.inner.to_string()
   }
 
   /// Removes this node from its parent.
