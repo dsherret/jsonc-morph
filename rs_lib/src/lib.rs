@@ -121,7 +121,7 @@ pub fn parse(
   };
 
   let root = cst::CstRootNode::parse(text, &parse_options)
-    .map_err(|e| throw_error(&format!("Parse error: {}", e.kind())))?;
+    .map_err(|e| throw_error(&format!("Parse error: {}", e)))?;
   Ok(RootNode { inner: root })
 }
 
