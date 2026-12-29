@@ -1,14 +1,5 @@
 import { job, step, workflow } from "gagen";
-import {
-  build,
-  checkScripts,
-  fmt,
-  lint,
-  lintCi,
-  npmTypes,
-  rustChecks,
-  test,
-} from "./_common.ts";
+import { build, npmTypes } from "./_common.ts";
 
 const setupNodePublish = step({
   uses: "actions/setup-node@v7",
@@ -33,20 +24,6 @@ const jsrPublish = step.dependsOn(build)({
   run: "deno run -A @david/publish-on-tag",
 });
 
-const checkJob = job("check", {
-  runsOn: "ubuntu-latest",
-  timeoutMinutes: 30,
-  steps: [
-    build,
-    rustChecks,
-    fmt,
-    lint,
-    checkScripts,
-    lintCi,
-    test,
-  ],
-});
-
 workflow({
   name: "publish",
   on: {
@@ -58,9 +35,7 @@ workflow({
     contents: "read",
   },
   jobs: [
-    checkJob,
     job("npm", {
-      needs: [checkJob],
       runsOn: "ubuntu-latest",
       permissions: {
         contents: "read",
@@ -70,7 +45,6 @@ workflow({
       steps: [npmPublish],
     }),
     job("jsr", {
-      needs: [checkJob],
       runsOn: "ubuntu-latest",
       permissions: {
         contents: "read",
