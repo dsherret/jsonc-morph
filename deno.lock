@@ -22,7 +22,8 @@
     "jsr:@std/streams@^1.0.17": "1.2.0",
     "jsr:@std/tar@~0.1.4": "0.1.10",
     "jsr:@ts-morph/bootstrap@0.29": "0.29.0",
-    "jsr:@ts-morph/common@0.29": "0.29.0"
+    "jsr:@ts-morph/common@0.29": "0.29.0",
+    "npm:gagen@0.10": "0.10.0"
   },
   "jsr": {
     "@david/code-block-writer@13.0.3": {
@@ -129,12 +130,19 @@
       ]
     }
   },
+  "npm": {
+    "gagen@0.10.0": {
+      "integrity": "sha512-0nbZPiM+XTAAJMUZNR5xaT7RDjG9ceoiCvKu1K8kOh2/wHthKAjp7YhMH7AV/taTp7dzDoN1cPTIwOmax7wV4g==",
+      "bin": true
+    }
+  },
   "workspace": {
     "dependencies": [
       "jsr:@david/publish-on-tag@0.2",
       "jsr:@deno/dnt@0.44",
       "jsr:@deno/wasmbuild@0.21.0",
-      "jsr:@std/assert@^1.0.15"
+      "jsr:@std/assert@^1.0.15",
+      "npm:gagen@0.10"
     ]
   }
 }
